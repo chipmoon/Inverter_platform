@@ -94,11 +94,14 @@ async function readBytes(expectedLen, timeoutMs = 300) {
     try {
       const { value, done } = await Promise.race([
         _reader.read(),
-        new Promise((_, r) => setTimeout(() => r(new Error('t')), 100)),
+        new Promise((_, r) => setTimeout(() => r(new Error('timeout')), 100)),
       ]);
       if (done) break;
       if (value) { const t = new Uint8Array(buf.length + value.length); t.set(buf); t.set(value, buf.length); buf = t; }
-    } catch { break; }
+    } catch (err) {
+      if (err?.message === 'timeout') continue;
+      break;
+    }
   }
   return buf;
 }
@@ -111,11 +114,14 @@ async function readBytesRaw(reader, expectedLen, timeoutMs) {
     try {
       const { value, done } = await Promise.race([
         reader.read(),
-        new Promise((_, r) => setTimeout(() => r(new Error('t')), 80)),
+        new Promise((_, r) => setTimeout(() => r(new Error('timeout')), 80)),
       ]);
       if (done) break;
       if (value) { const t = new Uint8Array(buf.length + value.length); t.set(buf); t.set(value, buf.length); buf = t; }
-    } catch { break; }
+    } catch (err) {
+      if (err?.message === 'timeout') continue;
+      break;
+    }
   }
   return buf;
 }
@@ -134,10 +140,23 @@ export async function readRegister(register) {
   return parseFC03Response(Array.from(response));
 }
 
+// ── Read multiple registers sequentially → [{reg, value}] ───────────── //
+// regList: [{reg, name, scale, unit}]
+export async function readMultipleRegs(regList, interDelay = 60) {
+  const results = [];
+  for (const item of regList) {
+    const raw = await readRegister(item.reg);
+    results.push({ ...item, raw, value: raw !== null ? (raw * item.scale).toFixed(2) : null });
+    await sleep(interDelay);
+  }
+  return results;
+}
+
 // ── Write + verify (core unlock operation) ──────────────────────────── //
 export async function writeAndVerify(pwdReg, verifyReg, value, checkType, delayMs) {
   await writeRegister(pwdReg, value);
-  await sleep(Math.max(delayMs, 20));
+  // Wait for inverter to process password — minimum 150ms (was 20ms, too short)
+  await sleep(Math.max(delayMs, 150));
   const raw = await readRegister(verifyReg);
   return { unlocked: checkUnlock(raw, checkType), raw };
 }
@@ -154,9 +173,9 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 // ── Auto Scan ────────────────────────────────────────────────────────── //
 // Priority-ordered combos: most common inverter settings first
-const SCAN_BAUDS  = [9600, 19200, 38400, 4800];
+const SCAN_BAUDS  = [9600, 19200, 38400, 4800, 115200];
 const SCAN_FRAMES = ['8N1', '8E1', '8O1', '8N2'];
-const SCAN_SLAVES = [1, 2];
+const SCAN_SLAVES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 export const SCAN_COMBOS = [];
 for (const baud of SCAN_BAUDS)
@@ -204,12 +223,18 @@ async function _probeCombo(port, baud, frame, slaveId) {
   try {
     const { dataBits, parity, stopBits } = parseFrame(frame);
     await port.open({ baudRate: baud, dataBits, parity, stopBits });
+    await sleep(120);
     writer = port.writable.getWriter();
     reader = port.readable.getReader();
 
     await writer.write(buildFC03(slaveId, 0x0000, 1));
-    const resp = await readBytesRaw(reader, 7, 250);
-    const valid = resp.length >= 7 && verifyCRC(Array.from(resp));
+    const resp = await readBytesRaw(reader, 5, 600);
+    const frameBytes = Array.from(resp);
+    const hasValidCrc = frameBytes.length >= 5 && verifyCRC(frameBytes);
+    const isForSlave = frameBytes.length >= 1 && frameBytes[0] === slaveId;
+    const isNormalOrException =
+      frameBytes.length >= 2 && (frameBytes[1] === 0x03 || frameBytes[1] === 0x83);
+    const valid = hasValidCrc && isForSlave && isNormalOrException;
 
     if (valid) return { reader, writer };   // ← keep open, caller stores these
   } catch { /* probe failed, fall through */ }
