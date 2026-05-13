@@ -63,25 +63,42 @@ let _reader  = null;
 let _writer  = null;
 let _slaveId = 1;
 
+function _clearState() {
+  _reader = null;
+  _writer = null;
+  _port = null;
+}
+
 // ── Open port ────────────────────────────────────────────────────────── //
 export async function openPort(baud = 9600, slaveId = 1, frame = '8N1') {
   if (!('serial' in navigator)) {
     throw new Error('Web Serial API not supported. Use Chrome or Edge.');
   }
+  // Defensive cleanup: avoid stale locks from previous session.
+  await closePort();
+
   _slaveId = slaveId;
-  _port    = await navigator.serial.requestPort();
+  const selectedPort = await navigator.serial.requestPort();
   const { dataBits, parity, stopBits } = parseFrame(frame);
-  await _port.open({ baudRate: baud, dataBits, parity, stopBits });
-  _writer = _port.writable.getWriter();
-  _reader = _port.readable.getReader();
+  await selectedPort.open({ baudRate: baud, dataBits, parity, stopBits });
+  _port = selectedPort;
+  _writer = selectedPort.writable.getWriter();
+  _reader = selectedPort.readable.getReader();
   return true;
 }
 
 // ── Close port ───────────────────────────────────────────────────────── //
 export async function closePort() {
-  try { if (_reader) { await _reader.cancel(); _reader = null; } } catch {}
-  try { if (_writer) { _writer.releaseLock();  _writer = null; } } catch {}
-  try { if (_port)   { await _port.close();    _port   = null; } } catch {}
+  const reader = _reader;
+  const writer = _writer;
+  const port = _port;
+
+  try { if (reader) { await reader.cancel(); } } catch {}
+  try { if (reader) { reader.releaseLock(); } } catch {}
+  try { if (writer) { writer.releaseLock(); } } catch {}
+  try { if (port) { await port.close(); } } catch {}
+
+  _clearState();
 }
 
 export function isPortOpen() { return _port !== null; }
