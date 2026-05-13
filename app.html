@@ -516,6 +516,7 @@
     let engine = null;
     let vendorConfig = null;
     let logEntries = [];
+    let serialBusy = false;
 
     // ── Debug Audit ───────────────────────────────────────────── //
     // Unique ID per browser session — groups events from same customer
@@ -627,25 +628,50 @@
     });
 
     // ── Serial connection (manual) ───────────────────────────── //
-    document.getElementById('btn-connect').addEventListener('click', async () => {
-      if (isPortOpen()) {
-        await closePort();
-        setConnected(false);
-        return;
-      }
+            document.getElementById('btn-connect').addEventListener('click', async () => {
+      if (serialBusy) return;
+      serialBusy = true;
+
+      const btnConnect = document.getElementById('btn-connect');
+      const btnScan = document.getElementById('btn-scan');
+      btnConnect.disabled = true;
+      btnScan.disabled = true;
+
       try {
+        if (isPortOpen()) {
+          await closePort();
+          setConnected(false);
+          log('info', 'Serial port disconnected.');
+          return;
+        }
+
         const baud = parseInt(document.getElementById('sel-baud').value);
         const frame = document.getElementById('sel-frame').value;
         const slaveId = parseInt(document.getElementById('inp-slave').value);
+        if (!Number.isInteger(slaveId) || slaveId < 1 || slaveId > 247) {
+          throw new Error('Slave ID must be in range 1..247');
+        }
+
         await openPort(baud, slaveId, frame);
         setConnected(true, baud, frame, slaveId);
         await loadVendors();
-        log('ok', `Connected @ ${baud} · ${frame} · Slave ID: ${slaveId}`);
+        log('ok', `Connected @ ${baud} � ${frame} � Slave ID: ${slaveId}`);
       } catch (err) {
-        log('error', `Connect failed: ${err.message}`);
+        await closePort();
+        setConnected(false);
+
+        const msg = err?.message || String(err);
+        if (msg.includes('Failed to open serial port')) {
+          log('error', 'Connect failed: Serial port is busy/locked. Close other COM tools and reconnect USB-RS485, then try again.');
+        } else {
+          log('error', `Connect failed: ${msg}`);
+        }
+      } finally {
+        serialBusy = false;
+        btnConnect.disabled = false;
+        btnScan.disabled = isPortOpen();
       }
     });
-
     function setConnected(connected, baud, frame, slaveId) {
       const dot = document.getElementById('dot-status');
       const lbl = document.getElementById('lbl-conn-status');
@@ -850,3 +876,4 @@
 </body>
 
 </html>
+
